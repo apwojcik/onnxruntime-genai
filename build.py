@@ -9,7 +9,6 @@ import os
 import platform
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 import textwrap
@@ -1028,24 +1027,48 @@ def build_examples(args: argparse.Namespace, env: dict[str, str]):
     Build the examples.
     """
     examples_dir = REPO_ROOT / "examples" / "c"
-    build_dir = examples_dir / "build"
+    build_dir = examples_dir / "build" / args.config
 
-    if build_dir.exists():
-        log.info(f"Removing existing build directory: {build_dir}")
-
-        def remove_readonly(function, path, _):
-            os.chmod(path, stat.S_IWRITE)
-            function(path)
-
-        shutil.rmtree(build_dir, onerror=remove_readonly)
-
-    build_dir.mkdir()
+    # Do not remove an existing build directory here. examples/c now consumes ONNX Runtime
+    # via FetchContent (see cmake/ortlib.cmake), which populates build_dir/_deps/*-src as git
+    # checkouts. Their .git/ subdirectories contain read-only objects that shutil.rmtree()
+    # cannot remove without elevated privileges on Windows. CMake creates build_dir itself.
 
     samples_to_build = ["-DMODEL_QA=ON", "-DMODEL_CHAT=ON", "-DMODEL_MM=ON", "-DWHISPER=ON", "-DMODEL_ASR=ON"]
 
-    ort_root = args.ort_home if args.ort_home else REPO_ROOT / "ort"
-    ort_include_dir = ort_root / "include"
-    ort_lib_dir = ort_root / "lib"
+    cmake_prefix_path = args.build_dir.as_posix()
+    if args.ort_home:
+        cmake_prefix_path += ";" + (args.ort_home / args.config).as_posix()
+        ort_include_dir = args.ort_home / "include"
+        ort_lib_dir = args.ort_home / "lib"
+    else:
+        # No --ort_home: fall back to the ONNX Runtime that cmake/ortlib.cmake fetched into
+        # the core build directory via FetchContent (_deps/ortlib-src), picking the runtime
+        # directory matching this platform/architecture.
+        ortlib_src_dir = args.build_dir / "_deps" / "ortlib-src"
+        ort_include_dir = ortlib_src_dir / "build" / "native" / "include"
+        ortlib_runtimes_dir = ortlib_src_dir / "runtimes"
+        if util.is_windows_arm() or (util.is_windows() and (args.arm64 or args.arm64ec)):
+            ort_lib_dir = ortlib_runtimes_dir / "win-arm64"
+        elif util.is_windows():
+            ort_lib_dir = ortlib_runtimes_dir / "win-x64"
+        elif args.android:
+            ort_lib_dir = ortlib_runtimes_dir / "android"
+        elif util.is_linux_arm() or (util.is_linux() and (args.arm64 or args.arm64ec)):
+            ort_lib_dir = ortlib_runtimes_dir / "linux-arm64"
+        elif util.is_linux():
+            ort_lib_dir = ortlib_runtimes_dir / "linux-x64"
+        elif util.is_mac() or args.macos:
+            ort_lib_dir = ortlib_runtimes_dir / "osx-arm64"
+        elif args.ios:
+            ort_lib_dir = ortlib_runtimes_dir / "ios"
+        elif not util.is_aix():
+            raise RuntimeError(f"'{sys.platform}': unsupported operating system to build examples for")
+
+    # The FetchContent-fetched ORT package nests its runtime binaries one level deeper
+    # (runtimes/<rid>/native) than an --ort_home tree (<ort_home>/lib) does.
+    ort_lib_dir = ort_lib_dir if args.ort_home else (ort_lib_dir / "native")
+
     oga_include_dir = REPO_ROOT / "src"
     oga_lib_dir = args.build_dir
     if util.is_windows():
@@ -1060,6 +1083,7 @@ def build_examples(args: argparse.Namespace, env: dict[str, str]):
         str(build_dir),
         "-G",
         args.cmake_generator,
+        "-DCMAKE_PREFIX_PATH=" + cmake_prefix_path,
         *samples_to_build,
         "-DORT_INCLUDE_DIR=" + str(ort_include_dir),
         "-DORT_LIB_DIR=" + str(ort_lib_dir),
@@ -1069,7 +1093,7 @@ def build_examples(args: argparse.Namespace, env: dict[str, str]):
 
     cmake_command += _get_vs_platform_args(args)
 
-    if args.cmake_extra_defines != []:
+    if args.cmake_extra_defines:
         cmake_command += args.cmake_extra_defines
 
     util.run(cmake_command, env=env)

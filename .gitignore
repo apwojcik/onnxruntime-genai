@@ -8,7 +8,7 @@
 *obj/
 src/csharp/AssemblyInfo.cs
 /ort
-/build
+build*/
 /build-local-ext/
 /build-pin-verification/
 /build_*
@@ -17,6 +17,7 @@ src/csharp/AssemblyInfo.cs
 /onnxruntime-linux-x64-*
 *.csv
 .idea
+.venv
 cache_dir
 example-models
 *.onnx
